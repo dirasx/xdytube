@@ -137,3 +137,22 @@ pub fn refresh(channel_filter: Option<Vec<String>>, progress: impl Fn(usize, usi
     let (feed, _) = cached_feed(filter);
     (feed, failed.load(Ordering::SeqCst))
 }
+
+#[cfg(test)]
+mod subscription_date_tests {
+    use super::*;
+
+    #[test]
+    fn sorts_russian_publication_ages_newest_first() {
+        let make = |id: &str, age: &str| VideoItem {
+            id: id.to_string(),
+            published_text: Some(age.to_string()),
+            published_ts: crate::api::json::parse_relative_time(age),
+            ..Default::default()
+        };
+        let mut videos = vec![make("old", "3 дня назад"), make("new", "2 часа назад"), make("middle", "1 день назад")];
+        assert!(videos.iter().all(|v| v.published_ts.is_some()));
+        sort_feed(&mut videos);
+        assert_eq!(videos.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), ["new", "middle", "old"]);
+    }
+}

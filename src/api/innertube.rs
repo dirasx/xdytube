@@ -1484,3 +1484,28 @@ mod heatmap_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod subscription_date_regression_tests {
+    use super::*;
+
+    #[test]
+    fn russian_tv_tile_retains_publication_time_and_views() {
+        let tile = json!({
+            "contentType": "TILE_CONTENT_TYPE_VIDEO",
+            "contentId": "dQw4w9WgXcQ",
+            "metadata": {"tileMetadataRenderer": {
+                "title": {"simpleText": "Video"},
+                "lines": [{"lineRenderer": {"items": [
+                    {"lineItemRenderer": {"text": {"simpleText": "Channel"}}},
+                    {"lineItemRenderer": {"text": {"simpleText": "12 тыс. просмотров"}}},
+                    {"lineItemRenderer": {"text": {"simpleText": "2 часа назад"}}}
+                ]}}]
+            }}
+        });
+        let video = parse_tile(&tile).unwrap();
+        assert_eq!(video.channel_name, "Channel");
+        assert_eq!(video.views_text.as_deref(), Some("12 тыс. просмотров"));
+        assert_eq!(video.published_text.as_deref(), Some("2 часа назад"));
+    }
+}

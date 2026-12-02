@@ -147,7 +147,7 @@ impl Render for PlayerView {
         let hide_cursor = self.should_hide_cursor(
             !mini && !self.pip && crate::ui::app::is_fullscreen(window, cx),
             window.is_window_active(),
-            show || loading || error.is_some(),
+            show || error.is_some(),
         );
         if let Some(native_window) = crate::macos::native_window(window) {
             // GPUI creates normal macOS windows with mouse-move delivery disabled.
@@ -1022,10 +1022,13 @@ impl PlayerView {
             .flex()
             .items_center()
             .gap_1()
-            .child(ctl_btn("c-play", if paused { "play" } else { "pause" }).on_click({
-                let pp = pp.clone();
-                move |_, _, cx| pp.update(cx, |p, cx| { p.toggle_pause(); cx.notify() })
-            }))
+            .child(ctl_btn("c-play", if paused { "play" } else { "pause" }).on_click(cx.listener(|this, _, _, cx| {
+                this.player.update(cx, |p, cx| {
+                    p.toggle_pause();
+                    cx.notify();
+                });
+                this.poke(cx);
+            })))
             .when(has_next, |d| {
                 d.child(ctl_btn("c-next", "skip-forward").on_click(|_, window, cx| crate::ui::app::play_next(window, cx)))
             })

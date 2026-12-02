@@ -341,7 +341,7 @@ pub fn video_card(v: &VideoItem, width: Pixels, show_channel: bool, cx: &mut App
                                     .child(v.channel_name.clone()),
                             )
                         })
-                        .child(div().text_sm().text_color(p.text2).truncate().child(meta)),
+                        .child(div().text_sm().text_color(p.text2).line_clamp(2).child(meta)),
                 )
                 .child(more_button(SharedString::from(format!("vm-{}", v.id)), v, cx)),
         )

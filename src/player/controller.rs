@@ -12,8 +12,40 @@ use std::sync::Arc;
 pub enum PlayerEvent {
     Ended,
     Loaded,
+    QueueChanged,
     /// average colour of the picture changed (ambient mode)
     Ambient,
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::{PlayerEvent, VideoItem, enqueue, init, player};
+    use gpui_kit::{AppContext, Context, TestAppContext};
+
+    #[gpui::test]
+    fn adding_videos_notifies_the_queue_panel_in_playback_order(cx: &mut TestAppContext) {
+        let (panel, _subscription) = cx.update(|cx| {
+            init(cx);
+            let pl = player(cx);
+            let video = |id: &str| VideoItem { id: id.into(), ..Default::default() };
+            pl.update(cx, |p, _| p.video = Some(video("playing")));
+            let panel = cx.new(|_: &mut Context<Vec<Vec<String>>>| Vec::new());
+            let subscription = panel.update(cx, |_, cx| {
+                cx.subscribe(&pl, |observed, player, event: &PlayerEvent, cx| {
+                    if matches!(event, PlayerEvent::QueueChanged) {
+                        observed.push(player.read(cx).queue.iter().map(|v| v.id.clone()).collect());
+                    }
+                })
+            });
+            (panel, subscription)
+        });
+        for id in ["next", "later"] {
+            cx.update(|cx| enqueue(VideoItem { id: id.into(), ..Default::default() }, cx));
+        }
+        cx.update(|cx| {
+            assert_eq!(panel.read(cx).as_slice(), [vec!["playing", "next"], vec!["playing", "next", "later"]]);
+        });
+    }
 }
 
 pub struct Player {
@@ -151,6 +183,7 @@ pub fn enqueue(v: VideoItem, cx: &mut App) {
             }
             p.queue.push(v);
         }
+        cx.emit(PlayerEvent::QueueChanged);
         cx.notify();
     });
 }

@@ -192,14 +192,33 @@ pub fn format_duration(secs: u64) -> String {
 /// "3 days ago", "3d", and the same in the common European languages YouTube
 /// answers in ("il y a 3 jours", "vor 3 Tagen", "hace 3 días", "3 giorni fa", ...).
 pub fn parse_relative_time(s: &str) -> Option<i64> {
-    relative_secs(s).map(|secs| now() - secs)
+    relative_secs(s).map(|secs| now() - secs).or_else(|| russian_calendar_date(s))
+}
+
+// YouTube can send a calendar date instead of a relative age. Without an
+// explicit year, assume the most recent occurrence of that day and month.
+fn russian_calendar_date(s: &str) -> Option<i64> {
+    use chrono::Datelike;
+    let lower = s.to_lowercase();
+    let mut words = lower.split_whitespace();
+    let day: u32 = words.next()?.trim_matches(|c: char| !c.is_ascii_digit()).parse().ok()?;
+    let month_word = words.next()?.trim_matches(|c: char| !c.is_alphabetic());
+    let month = ["янв", "фев", "мар", "апр", "ма", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+        .iter().position(|prefix| month_word.starts_with(prefix))? as u32 + 1;
+    let explicit_year = words.next().and_then(|s| s.trim_matches(|c: char| !c.is_ascii_digit()).parse::<i32>().ok()).filter(|y| (1970..=9999).contains(y));
+    let today = chrono::Utc::now().date_naive();
+    let mut date = chrono::NaiveDate::from_ymd_opt(explicit_year.unwrap_or(today.year()), month, day)?;
+    if explicit_year.is_none() && date > today {
+        date = chrono::NaiveDate::from_ymd_opt(today.year() - 1, month, day)?;
+    }
+    Some(date.and_hms_opt(0, 0, 0)?.and_utc().timestamp())
 }
 
 fn relative_secs(s: &str) -> Option<i64> {
     let lower = s.to_lowercase();
     // view and subscriber counts also start with a number ("3 M de vues")
-    const COUNTS: [&str; 11] =
-        ["view", "vue", "aufruf", "visualiz", "vista", "weergave", "watching", "spectat", "zuschau", "subscri", "abonn"];
+    const COUNTS: [&str; 14] =
+        ["view", "vue", "aufruf", "visualiz", "vista", "weergave", "watching", "spectat", "zuschau", "subscri", "abonn", "просмотр", "зрител", "подпис"];
     if COUNTS.iter().any(|c| lower.contains(c)) {
         return None;
     }
@@ -228,19 +247,19 @@ fn relative_secs(s: &str) -> Option<i64> {
         } else {
             return None;
         }
-    } else if p(&["mo", "mois", "mes", "monat", "maand", "mies"]) {
+    } else if p(&["mo", "mois", "mes", "monat", "maand", "mies", "мес"]) {
         30 * 86400
-    } else if p(&["min"]) {
+    } else if p(&["min", "мин"]) {
         60
-    } else if p(&["sem", "settiman", "woche", "week", "wk", "w", "tydz"]) {
+    } else if p(&["sem", "settiman", "woche", "week", "wk", "w", "tydz", "нед"]) {
         7 * 86400
-    } else if p(&["sec", "seg", "sek", "seconde", "secondo"]) || u == "s" {
+    } else if p(&["sec", "seg", "sek", "seconde", "secondo", "сек"]) || u == "s" {
         1
-    } else if p(&["h", "heure", "stund", "ora", "ore", "uur", "godz"]) {
+    } else if p(&["h", "heure", "stund", "ora", "ore", "uur", "godz", "час"]) {
         3600
-    } else if p(&["d", "jour", "j", "tag", "giorn", "dag", "dzie"]) {
+    } else if p(&["d", "jour", "j", "tag", "giorn", "dag", "dzie", "дн", "ден"]) {
         86400
-    } else if p(&["y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat"]) || u == "a" {
+    } else if p(&["y", "an", "añ", "jahr", "jaar", "ann", "rok", "lat", "год", "лет"]) || u == "a" {
         365 * 86400
     } else {
         return None;
@@ -252,9 +271,23 @@ fn relative_secs(s: &str) -> Option<i64> {
 mod relative_time_tests {
     use super::relative_secs;
     #[test]
+    fn russian_calendar_date() {
+        let expected = chrono::NaiveDate::from_ymd_opt(2026, 11, 25).unwrap().and_hms_opt(0, 0, 0).unwrap().and_utc().timestamp();
+        assert_eq!(super::parse_relative_time("25 ноября 2026 г."), Some(expected));
+        assert_eq!(super::parse_relative_time("25 нояб. 2026 г."), Some(expected));
+        assert_eq!(super::parse_relative_time("491 тыс. просмотров"), None);
+    }
+
+    #[test]
     fn languages() {
         let day = 86400;
         for (s, want) in [
+            ("2 часа назад", 2 * 3600),
+            ("3 дня назад", 3 * day),
+            ("5 минут назад", 5 * 60),
+            ("1 неделю назад", 7 * day),
+            ("2 месяца назад", 60 * day),
+            ("3 года назад", 3 * 365 * day),
             ("3 days ago", 3 * day),
             ("Streamed 2 weeks ago", 14 * day),
             ("17y", 17 * 365 * day),

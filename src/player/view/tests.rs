@@ -59,6 +59,21 @@ fn mouse_motion_restores_idle_player_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn playing_from_the_control_bar_restarts_the_hide_timer(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+
+    let (player, view, mut ui) = open_player(cx);
+    view.update(cx, |view, _| {
+        view.show_until = Instant::now() - Duration::from_secs(1);
+    });
+    let play = point(px(32.0), px(500.0));
+    ui.simulate_mouse_down(play, MouseButton::Left, Modifiers::default());
+    ui.simulate_mouse_up(play, MouseButton::Left, Modifiers::default());
+    assert!(!player.read_with(cx, |player, _| player.paused));
+    assert!(view.read_with(cx, |view, _| view.controls_visible(false)));
+}
+
+#[gpui::test]
 fn seek_drag_ends_outside_the_track(cx: &mut TestAppContext) {
     let (player, view, mut ui) = open_player(cx);
     let track = view.read_with(cx, |view, _| view.seek_bounds.get());

@@ -86,7 +86,7 @@ impl WatchPage {
         let sub = cx.subscribe_in(&pl, window, |this: &mut Self, _, ev: &PlayerEvent, window, cx| {
             match ev {
                 PlayerEvent::Ended => this.on_ended(window, cx),
-                PlayerEvent::Ambient => cx.notify(),
+                PlayerEvent::Ambient | PlayerEvent::QueueChanged => cx.notify(),
                 _ => {}
             }
         });
@@ -1278,7 +1278,7 @@ impl WatchPage {
             let r = pl.read(cx);
             (r.queue.clone(), r.queue_pos)
         };
-        if queue.len() < 2 {
+        if queue.is_empty() {
             return None;
         }
         let title = self
@@ -1347,6 +1347,7 @@ impl WatchPage {
                                     plc3.update(cx, |p, cx| {
                                         p.queue.clear();
                                         p.queue_pos = None;
+                                        cx.emit(PlayerEvent::QueueChanged);
                                         cx.notify();
                                     })
                                 })),

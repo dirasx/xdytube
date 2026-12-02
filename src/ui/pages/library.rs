@@ -42,24 +42,33 @@ impl HistoryPage {
             yt_loading_more: false,
         };
         if signed_in {
-            crate::ui::app::sync_account_history(cx);
-            s.yt = Some(Load::Loading);
-            cx.spawn(async move |this, cx| {
-                let res = blocking(crate::api::auth::history).await;
-                let _ = this.update(cx, |t, cx| {
-                    t.yt = Some(match res {
-                        Ok(page) => {
-                            t.yt_cont = page.continuation;
-                            Load::Ready(only_videos(page.items).collect())
-                        }
-                        Err(e) => Load::Error(e.to_string()),
-                    });
-                    cx.notify();
-                });
-            })
-            .detach();
+            s.refresh_account_history(cx);
         }
         s
+    }
+
+    fn refresh_account_history(&mut self, cx: &mut Context<Self>) {
+        if self.yt_loading_more || matches!(self.yt, Some(Load::Loading)) {
+            return;
+        }
+        crate::ui::app::sync_account_history(cx);
+        self.yt = Some(Load::Loading);
+        self.yt_cont = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = blocking(crate::api::auth::history).await;
+            let _ = this.update(cx, |t, cx| {
+                t.yt = Some(match res {
+                    Ok(page) => {
+                        t.yt_cont = page.continuation;
+                        Load::Ready(only_videos(page.items).collect())
+                    }
+                    Err(e) => Load::Error(e.to_string()),
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn load_more_yt(&mut self, cx: &mut Context<Self>) {
@@ -215,6 +224,10 @@ impl Render for HistoryPage {
                 this.tab = t;
                 cx.notify();
             })));
+        }
+        if signed_in && self.tab == HistTab::Account {
+            tabs = tabs.child(pill("refresh-account-history", Some("refresh-cw"), "Refresh", cx)
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_account_history(cx))));
         }
         let entries = if self.tab == HistTab::Device { store::history_list(&q, self.limit) } else { Vec::new() };
         let mut list = div().flex().flex_col().gap_4().flex_1().min_w_0();
