@@ -1,5 +1,10 @@
 # xdytube changelog
 
+## v1.2.2 · December 2, 2026
+
+- Improve publication dates, playback queue behavior, fullscreen cursor handling, and access to the latest YouTube history.
+- [Download](https://github.com/dirasx/xdytube/releases/tag/v1.2.2) · [Release notes](release-notes/v1.2.2.md) · [Source snapshot](published-source/v1.2.2/README.md)
+
 ## v1.2.1 · November 25, 2026 (Moscow time)
 
 - Improve fullscreen player controls on mouse movement and add removal from editable YouTube playlists.
