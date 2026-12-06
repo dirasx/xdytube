@@ -1,5 +1,10 @@
 # xdytube changelog
 
+## v1.3 · December 6, 2026
+
+- Refresh YouTube history automatically, load video details earlier, improve fullscreen cursor behavior, and add browser handoff setup and purple navigation accents.
+- [Download](https://github.com/dirasx/xdytube/releases/tag/v1.3) · [Release notes](release-notes/v1.3.md) · [Source snapshot](published-source/v1.3/README.md)
+
 ## v1.2.2 · December 2, 2026
 
 - Improve publication dates, playback queue behavior, fullscreen cursor handling, and access to the latest YouTube history.
