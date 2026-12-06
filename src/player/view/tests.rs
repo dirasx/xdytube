@@ -59,6 +59,24 @@ fn mouse_motion_restores_idle_player_controls(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn keyboard_seek_restarts_fullscreen_idle_timer(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    let (player, view, _) = open_player(cx);
+    for delta in [5.0, -5.0] {
+        view.update(cx, |view, _| {
+            view.hovering = true;
+            view.show_until = Instant::now() - Duration::from_secs(1);
+        });
+        player.update(cx, |player, cx| {
+            player.seek_to(40.0);
+            player.seek_from_keyboard(delta, cx);
+        });
+        assert_eq!(player.read_with(cx, |player, _| player.time), 40.0 + delta);
+        assert!(view.read_with(cx, |view, _| view.controls_visible(false)));
+    }
+}
+
+#[gpui::test]
 fn playing_from_the_control_bar_restarts_the_hide_timer(cx: &mut TestAppContext) {
     use std::time::{Duration, Instant};
 

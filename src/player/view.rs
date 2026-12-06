@@ -1,5 +1,5 @@
 //! Video surface + YouTube-style controls.
-use super::controller::Player;
+use super::controller::{Player, PlayerEvent};
 use crate::api::json::format_duration;
 use crate::api::services;
 use crate::store;
@@ -51,11 +51,17 @@ pub struct PlayerView {
     /// the annotation under the pointer (shows a highlight's rollover text)
     hover_annotation: Option<String>,
     _sub: Subscription,
+    _keyboard_seek: Subscription,
 }
 
 impl PlayerView {
     pub fn new(player: Entity<Player>, mini: bool, cx: &mut Context<Self>) -> Self {
         let sub = cx.observe(&player, |_, _, cx| cx.notify());
+        let keyboard_seek = cx.subscribe(&player, |view, _, event: &PlayerEvent, cx| {
+            if matches!(event, PlayerEvent::KeyboardSeek) && !view.mini && !view.pip {
+                view.poke(cx);
+            }
+        });
         Self {
             stats_tick: None,
             player,
@@ -78,6 +84,7 @@ impl PlayerView {
             area: Rc::new(Cell::new(Bounds::default())),
             hover_annotation: None,
             _sub: sub,
+            _keyboard_seek: keyboard_seek,
         }
     }
 

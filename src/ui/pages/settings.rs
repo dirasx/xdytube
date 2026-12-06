@@ -628,6 +628,7 @@ impl SettingsPage {
                 };
                 row("YouTube watch history", &desc, ctl, cx)
             })
+            .child(youtube_link_setup(cx))
             .child(row("Theme", "", self.choice("theme", &[("dark".to_string(), "Dark"), ("light".to_string(), "Light"), ("system".to_string(), "System")], s.theme.clone(), |s, v| s.theme = v, cx), cx))
             .child(row("Accent color", "Switches, highlights, progress and the seek bar", accent_swatches(s.accent, cx), cx))
             .child(row("Start page", "", self.choice("start", &[("home".to_string(), "Home"), ("subscriptions".to_string(), "Subscriptions"), ("history".to_string(), "History")], s.start_page.clone(), |s, v| s.start_page = v, cx), cx))
@@ -1125,6 +1126,32 @@ impl SettingsPage {
             }), cx))
 
     }
+}
+
+fn youtube_link_setup(cx: &App) -> Div {
+    const SCRIPT: &str = include_str!("../../../userscript/stream-tube.user.js");
+    let browser = crate::macos::default_web_browser();
+    let name = browser.as_ref().map_or("Not detected", |(name, _)| name.as_str());
+    let safari = browser.as_ref().is_some_and(|(_, id)| {
+        matches!(id.as_str(), "com.apple.Safari" | "com.apple.SafariTechnologyPreview")
+    });
+    let instructions = if safari {
+        "Enable Userscripts under Safari → Settings → Extensions, import the copied script, then choose Auto-open on YouTube."
+    } else {
+        "Import the copied script into a userscript manager in this browser, then enable automatic opening on YouTube."
+    };
+    let controls = div().flex().items_center().gap_2()
+        .when(safari, |d| d.child(
+            pill("youtube-link-install", Some("external-link"), "Get Userscripts", cx)
+                .on_click(|_, _, cx| {
+                    if open::that("https://apps.apple.com/app/userscripts/id1463298887").is_err() {
+                        toast(cx, "Could not open the Userscripts page.");
+                    }
+                }),
+        ))
+        .child(pill("youtube-link-copy", Some("copy"), "Copy script", cx)
+            .on_click(|_, _, cx| copy_to_clipboard(SCRIPT.to_string(), cx)));
+    row("Open YouTube links in xdytube", &format!("Default browser: {name}. {instructions}"), controls, cx)
 }
 
 #[derive(Clone, Copy)]

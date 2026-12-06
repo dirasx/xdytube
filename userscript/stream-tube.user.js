@@ -1,40 +1,52 @@
 // ==UserScript==
 // @name         xdytube: open in app
 // @namespace    https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop
-// @version      1.0.0
+// @version      1.0.2
 // @description  Adds an "Open in xdytube" button to YouTube, so videos, Shorts, channels and playlists open in the xdytube desktop app (no ads, SponsorBlock, DeArrow, Return YouTube Dislike) and continue from where you were.
 // @author       xdytube
 // @license      MIT
 // @match        https://www.youtube.com/*
+// @match        https://youtube.com/*
 // @match        https://m.youtube.com/*
 // @match        https://music.youtube.com/*
-// @icon         https://raw.githubusercontent.com/Avaneesh-Inamdar/Stream-Tube-Desktop/main/assets/logo.png
-// @homepageURL  https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop
-// @supportURL   https://github.com/Avaneesh-Inamdar/Stream-Tube-Desktop/issues
-// @downloadURL  https://raw.githubusercontent.com/Avaneesh-Inamdar/Stream-Tube-Desktop/main/userscript/stream-tube.user.js
-// @updateURL    https://raw.githubusercontent.com/Avaneesh-Inamdar/Stream-Tube-Desktop/main/userscript/stream-tube.user.js
+// @homepageURL  https://github.com/dirasx/xdytube
+// @supportURL   https://github.com/dirasx/xdytube/issues
+// @downloadURL  https://raw.githubusercontent.com/dirasx/xdytube/main/userscript/stream-tube.user.js
+// @updateURL    https://raw.githubusercontent.com/dirasx/xdytube/main/userscript/stream-tube.user.js
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
+// @grant        GM.getValue
+// @grant        GM.setValue
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==
 
 // xdytube registers the xdytube:// link scheme when it is installed (or the
 // first time the portable build runs). The browser asks once whether to open it.
-(function () {
+(async function () {
   "use strict";
 
   const BUTTON_ID = "stream-tube-open";
-  const get = (k, d) => (typeof GM_getValue === "function" ? GM_getValue(k, d) : d);
-  const set = (k, v) => typeof GM_setValue === "function" && GM_setValue(k, v);
+  const hasMenu = typeof GM_registerMenuCommand === "function";
+  const modernStorage = typeof GM !== "undefined" && typeof GM.getValue === "function" && typeof GM.setValue === "function";
+  const get = (k, d) => typeof GM_getValue === "function" ? GM_getValue(k, d) : modernStorage ? GM.getValue(k, d) : d;
+  const set = (k, v) => typeof GM_setValue === "function" ? GM_setValue(k, v) : modernStorage ? GM.setValue(k, v) : undefined;
+  const options = { autoOpen: false, hideButton: false };
+  try {
+    options.autoOpen = (await get("autoOpen", false)) === true;
+    options.hideButton = (await get("hideButton", false)) === true;
+  } catch (error) {
+    console.warn("xdytube could not read userscript settings", error);
+  }
 
   /** The YouTube page this tab shows, if xdytube can open it. */
   function target() {
     const u = new URL(location.href);
+    if (u.protocol !== "https:" || !["youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"].includes(u.hostname)) return null;
     const p = u.pathname;
-    if (p === "/watch" && u.searchParams.get("v")) return { kind: "video", url: u };
-    if (p.startsWith("/shorts/")) return { kind: "video", url: u };
+    if (p === "/watch" && /^[\w-]{11}$/.test(u.searchParams.get("v") ?? "")) return { kind: "video", url: u };
+    if (/^\/(shorts|live)\/[\w-]{11}\/?$/.test(p)) return { kind: "video", url: u };
     if (p === "/playlist" && u.searchParams.get("list")) return { kind: "playlist", url: u };
     if (/^\/(@[^/]+|channel\/[^/]+|c\/[^/]+|user\/[^/]+)/.test(p)) return { kind: "channel", url: u };
     return null;
@@ -45,9 +57,9 @@
   }
 
   /** The link xdytube opens: the page's URL, with the current position for videos. */
-  function appLink(t) {
+  function appLink(t, usePlaybackPosition) {
     const url = new URL(t.url.href);
-    if (t.kind === "video") {
+    if (t.kind === "video" && usePlaybackPosition) {
       const v = playingVideo();
       if (v && v.currentTime > 5 && !(v.duration && v.duration - v.currentTime < 5)) {
         url.searchParams.set("t", Math.floor(v.currentTime) + "s");
@@ -56,11 +68,11 @@
     return "xdytube://open?url=" + encodeURIComponent(url.href);
   }
 
-  function openInApp() {
+  function openInApp(usePlaybackPosition = true) {
     const t = target();
     if (!t) return;
     const v = playingVideo();
-    const link = appLink(t);
+    const link = appLink(t, usePlaybackPosition);
     if (v && !v.paused) v.pause();
     location.href = link;
   }
@@ -108,7 +120,25 @@
       e.stopPropagation();
       openInApp();
     });
-    return b;
+    if (hasMenu || !modernStorage) return b;
+
+    const controls = document.createElement("div");
+    controls.id = BUTTON_ID;
+    Object.assign(controls.style, {
+      position: "fixed", right: "20px", bottom: "20px", zIndex: "2147483647",
+      display: "flex", alignItems: "center", gap: "8px",
+    });
+    b.removeAttribute("id");
+    b.style.position = "static";
+    const auto = document.createElement("button");
+    auto.type = "button";
+    auto.textContent = options.autoOpen ? "Auto-open: On" : "Auto-open: Off";
+    auto.addEventListener("click", async () => {
+      await toggle("autoOpen");
+      auto.textContent = options.autoOpen ? "Auto-open: On" : "Auto-open: Off";
+    });
+    controls.append(b, auto);
+    return controls;
   }
 
   let lastAuto = "";
@@ -117,26 +147,33 @@
   function update() {
     const t = target();
     const existing = document.getElementById(BUTTON_ID);
-    const hidden = get("hideButton", false);
+    const hidden = options.hideButton && hasMenu;
     if (!t || hidden) {
       if (existing) existing.remove();
     } else if (!existing && document.body) {
       document.body.appendChild(button());
     }
-    if (t && t.kind === "video" && get("autoOpen", false) && lastAuto !== location.href) {
+    if (t && t.kind === "video" && options.autoOpen && lastAuto !== location.href) {
       lastAuto = location.href;
-      openInApp();
+      openInApp(false);
     }
   }
 
-  function toggle(key, on, off) {
-    const v = !get(key, false);
-    set(key, v);
-    alert(v ? on : off);
+  async function toggle(key, on, off) {
+    const v = !options[key];
+    try {
+      await set(key, v);
+    } catch (error) {
+      console.warn("xdytube could not save userscript settings", error);
+      return;
+    }
+    options[key] = v;
+    if (key === "autoOpen" && !v) lastAuto = "";
+    if (on && off) alert(v ? on : off);
     update();
   }
 
-  if (typeof GM_registerMenuCommand === "function") {
+  if (hasMenu) {
     GM_registerMenuCommand("Open this page in xdytube", openInApp);
     GM_registerMenuCommand("Always open videos in xdytube (on/off)", () =>
       toggle("autoOpen", "Videos now open in xdytube by themselves.", "Videos stay in the browser again."));

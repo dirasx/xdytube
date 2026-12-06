@@ -557,23 +557,24 @@ pub fn browser_sign_in(browser: Browser, cancel: Arc<AtomicBool>) -> Result<Stri
     let (root, _lock) = open_sign_in_profiles(&crate::store::data_dir())?;
     let profile = new_sign_in_profile(&root)?;
     let port = std::net::TcpListener::bind(("127.0.0.1", 0))?.local_addr()?.port();
-    let mut cmd = std::process::Command::new(&browser.executable);
-    cmd.arg(format!("--user-data-dir={}", profile.path().display()))
-        .arg(format!("--remote-debugging-port={port}"))
-        .arg("--remote-allow-origins=http://127.0.0.1")
-        .args(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window"])
-        .arg(SIGN_IN_URL);
+    let mut args = vec![
+        format!("--user-data-dir={}", profile.path().display()),
+        format!("--remote-debugging-port={port}"),
+        "--remote-allow-origins=http://127.0.0.1".into(),
+    ];
+    args.extend(["--no-first-run", "--no-default-browser-check", "--disable-sync", "--new-window", SIGN_IN_URL].map(str::to_string));
     if let Some(p) = crate::store::proxy_setting() {
-        cmd.arg(format!("--proxy-server={p}"));
+        args.push(format!("--proxy-server={p}"));
     }
-    let mut child = cmd.spawn().context("couldn't start the browser")?;
+    let bundle = browser.executable.ancestors().nth(3).context("Could not locate browser application bundle")?;
+    let instance = crate::macos::launch_browser_instance(bundle, args)?;
     let started = Instant::now();
     let result = loop {
         std::thread::sleep(Duration::from_millis(1500));
         if cancel.load(Ordering::Relaxed) {
             break Err(anyhow!("cancelled"));
         }
-        if let Ok(Some(_)) = child.try_wait() {
+        if instance.isTerminated() {
             // the user closed the window; the browser may have handed off to an
             // already running copy, but with our own profile that doesn't happen
             break Err(anyhow!("The browser was closed before sign-in finished."));
@@ -589,13 +590,20 @@ pub fn browser_sign_in(browser: Browser, cancel: Arc<AtomicBool>) -> Result<Stri
     };
     cdp_close(port);
     for _ in 0..20 {
-        if let Ok(Some(_)) = child.try_wait() {
+        if instance.isTerminated() {
             break;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    if !instance.isTerminated() {
+        instance.forceTerminate();
+        for _ in 0..20 {
+            if instance.isTerminated() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
     for _ in 0..8 {
         if fs::remove_dir_all(profile.path()).is_ok() || !profile.path().exists() {
             break;

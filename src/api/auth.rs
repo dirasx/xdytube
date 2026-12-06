@@ -337,8 +337,52 @@ pub fn home() -> Result<Page> {
 /// The signed-in account's YouTube watch history (newest first).
 pub fn history() -> Result<Page> {
     let r = tv_call("browse", json!({ "browseId": "FEhistory" }))?;
-    harvest_removal_tokens(&r);
-    Ok(videos(collect_items(&r)))
+    Ok(history_page(&r))
+}
+
+fn history_page(response: &Value) -> Page {
+    harvest_removal_tokens(response);
+    videos(collect_items(response))
+}
+
+pub fn refresh_history(merge_local: bool, first_page: impl FnOnce(Result<Page>)) -> bool {
+    let response = match tv_call("browse", json!({ "browseId": "FEhistory" })) {
+        Ok(response) => response,
+        Err(error) => {
+            first_page(Err(error));
+            return false;
+        }
+    };
+    deliver_history(response, first_page, |response| {
+        if merge_local {
+            // Keep the fresh first page even if an older continuation fails.
+            let _ = sync_history_from(response, 3);
+        }
+    });
+    true
+}
+
+fn deliver_history(response: Value, first_page: impl FnOnce(Result<Page>), merge: impl FnOnce(Value)) {
+    let page = history_page(&response);
+    first_page(Ok(page));
+    merge(response);
+}
+
+#[cfg(test)]
+#[test]
+fn history_first_page_is_available_before_older_items_finish() {
+    let (first_tx, first_rx) = std::sync::mpsc::channel();
+    let (finish_tx, finish_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        deliver_history(json!({}), |page| { first_tx.send(page).unwrap(); }, |_| {
+            // Stand in for a slow continuation and release it only after the first page arrives.
+            let _ = finish_rx.recv();
+        });
+    });
+    let page = first_rx.recv_timeout(std::time::Duration::from_secs(2));
+    let _ = finish_tx.send(());
+    worker.join().unwrap();
+    assert!(page.unwrap().is_ok());
 }
 
 /// video id -> feedback token of its "Remove from watch history" menu item
@@ -633,9 +677,14 @@ pub fn send_live_chat(channel_id: &str, video_id: &str, message: &str) -> Result
 
 /// Brings the account's YouTube watch history (from every device) into the local
 /// history, with resume positions. Returns how many videos were new here.
+#[cfg(test)]
 pub fn sync_history(max_pages: usize) -> Result<usize> {
+    let r = tv_call("browse", json!({ "browseId": "FEhistory" }))?;
+    sync_history_from(r, max_pages)
+}
+
+fn sync_history_from(mut r: Value, max_pages: usize) -> Result<usize> {
     use crate::api::json::{find_all, parse_duration, text};
-    let mut r = tv_call("browse", json!({ "browseId": "FEhistory" }))?;
     let now = crate::api::json::now();
     let mut added = 0;
     let mut n = 0i64;

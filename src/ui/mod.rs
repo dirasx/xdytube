@@ -34,6 +34,10 @@ pub struct Pal {
 impl Global for Pal {}
 
 impl Pal {
+    fn brand_purple(&self) -> Hsla {
+        rgb(if self.dark { 0x9184c0 } else { 0x514a77 }).into()
+    }
+
     pub fn new(dark: bool, accent: u32) -> Self {
         if dark {
             Self {
@@ -395,7 +399,7 @@ pub fn logo(size: Pixels) -> Img {
 /// "xdytube" wordmark next to the logo.
 pub fn wordmark(cx: &App) -> Div {
     let p = pal(cx);
-    let wordmark_purple = rgb(if p.dark { 0x9184c0 } else { 0x514a77 });
+    let wordmark_purple = p.brand_purple();
     div()
         .flex()
         .items_baseline()

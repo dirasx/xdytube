@@ -13,6 +13,7 @@ pub enum PlayerEvent {
     Ended,
     Loaded,
     QueueChanged,
+    KeyboardSeek,
     /// average colour of the picture changed (ambient mode)
     Ambient,
 }
@@ -1040,6 +1041,11 @@ impl Player {
     pub fn seek_by(&mut self, d: f64) {
         let t = self.time + d;
         self.seek_to(t);
+    }
+
+    pub fn seek_from_keyboard(&mut self, delta: f64, cx: &mut Context<Self>) {
+        self.seek_by(delta);
+        cx.emit(PlayerEvent::KeyboardSeek);
     }
 
     pub fn set_volume(&mut self, v: f64) {

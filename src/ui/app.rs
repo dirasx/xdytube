@@ -6,7 +6,9 @@ use crate::api::types::VideoItem;
 use crate::player::controller::{Player, player};
 use crate::player::view::PlayerView;
 use crate::store;
+use futures::FutureExt;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use std::time::{Duration, Instant};
 
 // ───────────────────────── routes ─────────────────────────
 
@@ -119,6 +121,13 @@ impl Global for AppHandle {}
 /// The page a YouTube (or `streamtube:`) link opens, if it's one we understand.
 pub fn route_from_link(arg: &str) -> Option<Route> {
     let arg = crate::links::normalize(arg);
+    let url = url::Url::parse(&arg).ok()?;
+    let host = url.host_str()?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some()
+        || !(host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be")
+    {
+        return None;
+    }
     let search_arg = arg
         .contains("/results?")
         .then(|| arg.split(['?', '&']).find_map(|kv| kv.strip_prefix("search_query=")))
@@ -179,6 +188,21 @@ mod link_tests {
         assert!(matches!(r, Some(Route::Watch { start: None, playlist: None, .. })), "{r:?}");
         assert_eq!(parse_link_time("1h2m3s"), Some(3723.0));
         assert_eq!(parse_link_time("abc"), None);
+    }
+
+    #[test]
+    fn external_links_only_route_real_youtube_hosts() {
+        for link in [
+            "https://evil-youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com.evil.example/watch?v=dQw4w9WgXcQ",
+            "https://youtube.com@evil.example/watch?v=dQw4w9WgXcQ",
+            "https://example.com/results?search_query=youtube",
+            "file:///youtube.com/watch?v=dQw4w9WgXcQ",
+        ] {
+            assert!(route_from_link(link).is_none(), "unexpected route: {link}");
+        }
+        assert!(matches!(route_from_link("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s"), Some(Route::Watch { start: Some(s), .. }) if s == 90.0));
+        assert!(matches!(route_from_link("https://youtu.be/dQw4w9WgXcQ?t=42"), Some(Route::Watch { start: Some(s), .. }) if s == 42.0));
     }
 }
 
@@ -307,26 +331,96 @@ pub enum Dialog {
     Confirm { title: String, body: String, confirm: String, on_confirm: Arc<dyn Fn(&mut Window, &mut App)> },
 }
 
-/// Pulls the account's watch history (videos watched on other devices, with resume
-/// positions) into the local history, then refreshes progress bars.
-pub fn sync_account_history(cx: &mut App) {
-    if !crate::api::auth::signed_in() || !store::settings_snapshot().history_enabled {
-        return;
+type HistoryRequest = futures::future::Shared<Task<Result<Arc<crate::api::types::Page>, String>>>;
+
+#[derive(Default)]
+struct AccountHistoryRefresh {
+    running: Option<HistoryRequest>,
+    last_success: Option<Instant>,
+    last_page: Option<Arc<crate::api::types::Page>>,
+    account_generation: u64,
+}
+impl Global for AccountHistoryRefresh {}
+
+fn history_refresh_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(3600))
+}
+
+#[cfg(test)]
+#[::core::prelude::v1::test]
+fn activation_refreshes_history_at_one_hour() {
+    let now = Instant::now();
+    assert!(history_refresh_due(None, now));
+    assert!(!history_refresh_due(Some(now - Duration::from_secs(3599)), now));
+    assert!(history_refresh_due(Some(now - Duration::from_secs(3600)), now));
+}
+
+pub(super) fn request_account_history(cx: &mut App, force: bool) -> Option<HistoryRequest> {
+    if !crate::api::auth::signed_in() {
+        return None;
     }
+    let refresh = cx.default_global::<AccountHistoryRefresh>();
+    if !force && !history_refresh_due(refresh.last_success, Instant::now()) {
+        return None;
+    }
+    if let Some(task) = &refresh.running {
+        return Some(task.clone());
+    }
+    let account_generation = refresh.account_generation;
+    let merge_local = store::settings_snapshot().history_enabled;
+    let (first_tx, first_rx) = futures::channel::oneshot::channel();
     cx.spawn(async move |cx| {
-        let res = blocking(|| {
-            let _ = crate::api::auth::sync_search_history();
-            crate::api::auth::sync_history(3)
-        })
-        .await;
-        if res.is_ok() {
-            let _ = cx.update(|cx| {
+        let loaded = blocking(move || crate::api::auth::refresh_history(merge_local, |page| {
+            let _ = first_tx.send(page.map(Arc::new).map_err(|error| error.to_string()));
+        })).await;
+        cx.update(|cx| {
+            let refresh = cx.default_global::<AccountHistoryRefresh>();
+            if refresh.account_generation != account_generation {
+                return;
+            }
+            refresh.running = None;
+            if loaded && merge_local {
                 cx.set_global(crate::ui::cards::Watched(store::progress_map()));
                 cx.refresh_windows();
-            });
-        }
-    })
-    .detach();
+            }
+        });
+    }).detach();
+    let request = cx.spawn(async move |cx| {
+        let result = first_rx.await.unwrap_or_else(|_| Err("Could not load YouTube history.".into()));
+        let current = cx.update(|cx| {
+            let refresh = cx.default_global::<AccountHistoryRefresh>();
+            if refresh.account_generation != account_generation {
+                return false;
+            }
+            if let Ok(page) = &result {
+                refresh.last_success = Some(Instant::now());
+                refresh.last_page = Some(page.clone());
+            }
+            true
+        });
+        if current { result } else { Err("The YouTube account changed.".into()) }
+    }).shared();
+    cx.default_global::<AccountHistoryRefresh>().running = Some(request.clone());
+    Some(request)
+}
+
+pub(super) fn cached_account_history(cx: &App) -> Option<Arc<crate::api::types::Page>> {
+    cx.try_global::<AccountHistoryRefresh>()?.last_page.clone()
+}
+
+pub(super) fn remove_cached_account_history(id: &str, cx: &mut App) {
+    if let Some(page) = &mut cx.default_global::<AccountHistoryRefresh>().last_page {
+        Arc::make_mut(page).items.retain(|item| !item.as_video().is_some_and(|video| video.id == id));
+    }
+}
+
+pub fn sync_account_history(cx: &mut App) {
+    if !store::settings_snapshot().history_enabled {
+        return;
+    }
+    if let Some(request) = request_account_history(cx, false) {
+        cx.spawn(async move |_| { let _ = request.await; }).detach();
+    }
 }
 
 /// State of the TV device-code sign-in shown in the sign-in dialog.
@@ -434,6 +528,11 @@ pub fn sign_out(cx: &mut App) {
         return;
     }
     toast(cx, "Signed out");
+    let refresh = cx.default_global::<AccountHistoryRefresh>();
+    refresh.account_generation += 1;
+    refresh.last_success = None;
+    refresh.last_page = None;
+    refresh.running = None;
     if let Some(app) = cx.try_global::<AppHandle>().and_then(|h| h.0.upgrade()) {
         app.update(cx, |a, cx| {
             a.reload_page = true;
@@ -619,6 +718,8 @@ impl AppView {
                     p.end_boost();
                     cx.notify();
                 });
+            } else if !this.refresh_history_page(cx, false) {
+                sync_account_history(cx);
             }
         }));
         subs.push(window.observe_window_visibility({
@@ -680,6 +781,11 @@ impl AppView {
         // account: immediately when it's empty, otherwise once a day
         if crate::api::auth::signed_in() {
             sync_account_history(cx);
+            if store::settings_snapshot().history_enabled {
+                cx.spawn(async move |_, _| {
+                    let _ = blocking(crate::api::auth::sync_search_history).await;
+                }).detach();
+            }
             let last = store::kv_get("subs_synced_at").and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
             if store::subscriptions().is_empty() || crate::api::json::now() - last > 24 * 3600 {
                 cx.spawn(async move |this, cx| {
@@ -786,7 +892,13 @@ impl AppView {
                         });
                         // bring the account's history and subscriptions to this device
                         let _ = cx.update(|cx| sync_account_history(cx));
-                        let res = blocking(auth::sync_subscriptions).await;
+                        let sync_searches = cx.update(|cx| store::settings_snapshot().history_enabled);
+                        let res = blocking(move || {
+                            if sync_searches {
+                                let _ = auth::sync_search_history();
+                            }
+                            auth::sync_subscriptions()
+                        }).await;
                         let _ = this.update(cx, |t, cx| {
                             if let Ok(n) = res {
                                 if n > 0 {
@@ -1241,7 +1353,12 @@ impl AppView {
         let playing = player(cx).read(cx).video.as_ref().map(|v| v.id.clone());
         let stale = matches!(&self.route, Route::Watch { id, .. } if playing.as_deref() != Some(id.as_str()));
         self.page = match next.page {
-            Some(p) if !stale => p,
+            Some(p) if !stale => {
+                if let Ok(history) = p.clone().downcast::<library::HistoryPage>() {
+                    history.update(cx, |page, cx| page.refresh_account_history(cx, true));
+                }
+                p
+            }
             _ => build_page(&self.route.clone(), window, cx),
         };
         window.set_window_title(&format!("{} - xdytube", self.route.title()));
@@ -1351,7 +1468,7 @@ impl AppView {
                             }
                         }),
                     )
-                    .child(icon(Self::tab_icon(&route)).size_4().text_color(if active { p.accent } else { p.text2 }))
+                    .child(icon(Self::tab_icon(&route)).size_4().text_color(if active { p.brand_purple() } else { p.text2 }))
                     .child(
                         div()
                             .flex_1()
@@ -1407,6 +1524,7 @@ impl AppView {
             let cur_p = std::mem::replace(&mut self.page, p);
             self.forward.push((cur_r, cur_p));
             self.restore_watch_page(window, cx);
+            self.refresh_history_page(cx, true);
             window.set_window_title(&format!("{} - xdytube", self.route.title()));
             cx.notify();
         }
@@ -1419,6 +1537,7 @@ impl AppView {
             let cur_p = std::mem::replace(&mut self.page, p);
             self.history.push((cur_r, cur_p));
             self.restore_watch_page(window, cx);
+            self.refresh_history_page(cx, true);
             window.set_window_title(&format!("{} - xdytube", self.route.title()));
             cx.notify();
         }
@@ -1443,6 +1562,14 @@ impl AppView {
                 self.page = build_page(&self.route, window, cx);
             }
         }
+    }
+
+    fn refresh_history_page(&self, cx: &mut App, force: bool) -> bool {
+        let Ok(history) = self.page.clone().downcast::<library::HistoryPage>() else {
+            return false;
+        };
+        history.update(cx, |page, cx| page.refresh_account_history(cx, force));
+        true
     }
 
     fn leave_watch(&self, next: &Route, window: &mut Window, cx: &mut App) {
@@ -2014,11 +2141,11 @@ impl AppView {
                     true
                 }
                 ("left", _) => {
-                    pl.seek_by(-step);
+                    pl.seek_from_keyboard(-step, cx);
                     true
                 }
                 ("right", _) => {
-                    pl.seek_by(step);
+                    pl.seek_from_keyboard(step, cx);
                     true
                 }
                 ("up", _) => {
@@ -2302,7 +2429,7 @@ impl AppView {
                     .cursor_pointer()
                     .when(active, |d| d.bg(p.chip))
                     .hover(move |s| s.bg(p.hover))
-                    .child(icon(ic).size_5().text_color(if active { p.accent } else { p.text }))
+                    .child(icon(ic).size_5().text_color(if active { p.brand_purple() } else { p.text }))
                     .child(div().text_size(px(10.)).text_color(p.text).child(label))
                     .on_click(cx.listener(move |this, _, window, cx| this.go(r.clone(), window, cx)))
             };
@@ -2341,7 +2468,7 @@ impl AppView {
                 .child(div().flex_1().min_w_0().truncate().child(label))
         };
         let ic = |name: &str, active: bool| -> AnyElement {
-            icon(name).size_5().text_color(if active { p.accent } else { p.text }).into_any_element()
+            icon(name).size_5().text_color(if active { p.brand_purple() } else { p.text }).into_any_element()
         };
         let entry = |id: &'static str, name: &'static str, label: &str, r: Route, active: bool, cx: &mut Context<Self>| {
             row(id.into(), ic(name, active), label.to_string(), active)

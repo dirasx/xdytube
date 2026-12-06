@@ -387,9 +387,10 @@ impl WatchPage {
             let info_f = blocking(move || innertube::watch_next(&id2, pid.as_deref()));
             let id3 = id.clone();
             let votes_f = blocking(move || if ryd { services::ryd_votes(&id3).ok() } else { None });
-            let (info, votes) = futures::join!(info_f, votes_f);
+            // blocking() starts both requests immediately. Render the video
+            // details as soon as YouTube responds, independently of vote counts.
+            let info = info_f.await;
             let _ = this.update(cx, |this, cx| {
-                this.votes = votes;
                 this.counted_rating = store::rating(&this.id);
                 match info {
                     Ok(w) => {
@@ -463,6 +464,12 @@ impl WatchPage {
                 }
                 cx.notify();
             });
+            if let Some(votes) = votes_f.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.votes = Some(votes);
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }

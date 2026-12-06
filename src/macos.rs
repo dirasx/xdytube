@@ -2,12 +2,53 @@ use crate::ui::app::{Route, navigate_in_current_tab, restore_window};
 use crate::ui::pages::settings::Section;
 use gpui_kit::*;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
+use objc2_app_kit::{NSRunningApplication, NSView, NSWindow, NSWindowButton, NSWindowStyleMask, NSWorkspace, NSWorkspaceOpenConfiguration};
+use objc2_foundation::{NSArray, NSBundle, NSError, NSString, NSURL};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::ffi::OsString;
 use std::path::Path;
 
 pub(crate) mod media_keys;
+
+/// Open a separate browser instance through Launch Services. A direct spawn
+/// makes macOS attribute some of Chrome's own App Management checks to xdytube.
+/// Call from a worker so the main thread can run the AppKit launch.
+pub(crate) fn launch_browser_instance(bundle: &Path, args: Vec<String>) -> anyhow::Result<Retained<NSRunningApplication>> {
+    let bundle = bundle.to_str().ok_or_else(|| anyhow::anyhow!("Browser application path is not UTF-8"))?.to_owned();
+    let (reply, launch) = std::sync::mpsc::sync_channel(1);
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&bundle));
+        let config = NSWorkspaceOpenConfiguration::configuration();
+        config.setCreatesNewApplicationInstance(true);
+        let args = args.iter().map(|arg| NSString::from_str(arg)).collect::<Vec<_>>();
+        config.setArguments(&NSArray::from_retained_slice(&args));
+        let completion = block2::RcBlock::new(move |app: *mut NSRunningApplication, error: *mut NSError| {
+            // SAFETY: AppKit supplies live objects for this callback and either pointer can be null.
+            let result = unsafe { Retained::retain(app) }.ok_or_else(|| {
+                unsafe { error.as_ref() }.map_or_else(
+                    || "Could not open the browser".into(),
+                    |error| error.localizedDescription().to_string(),
+                )
+            });
+            if let Err(std::sync::mpsc::TrySendError::Disconnected(Ok(app))) = reply.try_send(result) {
+                // The worker timed out before AppKit finished opening this new instance.
+                app.forceTerminate();
+            }
+        });
+        NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(&url, &config, Some(&completion));
+    });
+    launch.recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(|error| anyhow::anyhow!("Could not start the browser: {error}"))?
+        .map_err(anyhow::Error::msg)
+}
+
+pub fn default_web_browser() -> Option<(String, String)> {
+    let url = NSURL::URLWithString(&NSString::from_str("https://example.com/"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+    let identifier = NSBundle::bundleWithURL(&app)?.bundleIdentifier()?.to_string();
+    let name = app.URLByDeletingPathExtension()?.lastPathComponent()?.to_string();
+    Some((name, identifier))
+}
 
 pub fn homebrew_prefix() -> &'static Path {
     Path::new("/opt/homebrew")

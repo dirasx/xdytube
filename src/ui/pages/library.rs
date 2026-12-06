@@ -21,6 +21,8 @@ pub struct HistoryPage {
     yt: Option<Load<Vec<crate::api::types::VideoItem>>>,
     yt_cont: Option<String>,
     yt_loading_more: bool,
+    yt_refreshing: bool,
+    yt_revision: u64,
 }
 
 fn only_videos(items: Vec<crate::api::types::Item>) -> impl Iterator<Item = crate::api::types::VideoItem> {
@@ -32,39 +34,50 @@ impl HistoryPage {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search history"));
         cx.observe(&filter, |_, _, cx| cx.notify()).detach();
         let signed_in = crate::api::auth::signed_in();
+        let cached = signed_in.then(|| crate::ui::app::cached_account_history(cx)).flatten();
         let mut s = Self {
             filter,
             scroll: ScrollHandle::new(),
             limit: 100,
             tab: if signed_in { HistTab::Account } else { HistTab::Device },
-            yt: None,
-            yt_cont: None,
+            yt: cached.as_ref().map(|page| Load::Ready(only_videos(page.items.clone()).collect())),
+            yt_cont: cached.and_then(|page| page.continuation.clone()),
             yt_loading_more: false,
+            yt_refreshing: false,
+            yt_revision: 0,
         };
         if signed_in {
-            s.refresh_account_history(cx);
+            s.refresh_account_history(cx, true);
         }
         s
     }
 
-    fn refresh_account_history(&mut self, cx: &mut Context<Self>) {
-        if self.yt_loading_more || matches!(self.yt, Some(Load::Loading)) {
+    pub(crate) fn refresh_account_history(&mut self, cx: &mut Context<Self>, force: bool) {
+        if self.yt_refreshing {
             return;
         }
-        crate::ui::app::sync_account_history(cx);
-        self.yt = Some(Load::Loading);
-        self.yt_cont = None;
+        let Some(request) = crate::ui::app::request_account_history(cx, force) else { return };
+        self.yt_refreshing = true;
+        if !matches!(self.yt, Some(Load::Ready(_))) {
+            self.yt = Some(Load::Loading);
+        }
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let res = blocking(crate::api::auth::history).await;
+            let res = request.await;
             let _ = this.update(cx, |t, cx| {
-                t.yt = Some(match res {
+                t.yt_refreshing = false;
+                match res {
                     Ok(page) => {
-                        t.yt_cont = page.continuation;
-                        Load::Ready(only_videos(page.items).collect())
+                        t.yt_revision += 1;
+                        t.yt_loading_more = false;
+                        t.yt_cont = page.continuation.clone();
+                        t.yt = Some(Load::Ready(only_videos(page.items.clone()).collect()));
                     }
-                    Err(e) => Load::Error(e.to_string()),
-                });
+                    Err(e) if !matches!(t.yt, Some(Load::Ready(_))) => {
+                        t.yt = Some(Load::Error(e));
+                    }
+                    Err(_) => {}
+                }
                 cx.notify();
             });
         })
@@ -76,9 +89,13 @@ impl HistoryPage {
             self.yt_loading_more = false;
             return;
         };
+        let revision = self.yt_revision;
         cx.spawn(async move |this, cx| {
             let res = blocking(move || crate::api::auth::browse_continue(&tok)).await;
             let _ = this.update(cx, |t, cx| {
+                if t.yt_revision != revision {
+                    return;
+                }
                 t.yt_loading_more = false;
                 if let Ok(page) = res {
                     t.yt_cont = page.continuation;
@@ -143,10 +160,19 @@ impl HistoryPage {
             let id2 = id.clone();
             let res = blocking(move || crate::api::auth::remove_from_history(&id2)).await;
             let _ = this.update(cx, |t, cx| match res {
-                Ok(()) => toast(cx, "Removed from watch history"),
+                Ok(()) => {
+                    crate::ui::app::remove_cached_account_history(&id, cx);
+                    if let Some(Load::Ready(list)) = &mut t.yt {
+                        list.retain(|video| video.id != id);
+                    }
+                    toast(cx, "Removed from watch history");
+                    cx.notify();
+                }
                 Err(e) => {
                     if let Some(Load::Ready(list)) = &mut t.yt {
-                        list.insert(pos.min(list.len()), removed);
+                        if !list.iter().any(|video| video.id == id) {
+                            list.insert(pos.min(list.len()), removed);
+                        }
                     }
                     toast(cx, format!("Couldn't remove it from YouTube: {}", crate::ui::friendly_error(&e.to_string())));
                     cx.notify();
@@ -204,7 +230,7 @@ impl Render for HistoryPage {
         if near_bottom(&self.scroll, 800.0) {
             match self.tab {
                 HistTab::Device => self.limit += 100,
-                HistTab::Account if !self.yt_loading_more && self.yt_cont.is_some() => {
+                HistTab::Account if !self.yt_refreshing && !self.yt_loading_more && self.yt_cont.is_some() => {
                     self.yt_loading_more = true;
                     cx.defer_in_entity(|t, cx| t.load_more_yt(cx));
                 }
@@ -221,13 +247,16 @@ impl Render for HistoryPage {
         };
         for (t, label) in tab_defs {
             tabs = tabs.child(chip(SharedString::from(format!("ht-{label}")), label, self.tab == t, cx).on_click(cx.listener(move |this, _, _, cx| {
+                if t == HistTab::Account && this.tab != t {
+                    this.refresh_account_history(cx, true);
+                }
                 this.tab = t;
                 cx.notify();
             })));
         }
         if signed_in && self.tab == HistTab::Account {
             tabs = tabs.child(pill("refresh-account-history", Some("refresh-cw"), "Refresh", cx)
-                .on_click(cx.listener(|this, _, _, cx| this.refresh_account_history(cx))));
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_account_history(cx, true))));
         }
         let entries = if self.tab == HistTab::Device { store::history_list(&q, self.limit) } else { Vec::new() };
         let mut list = div().flex().flex_col().gap_4().flex_1().min_w_0();

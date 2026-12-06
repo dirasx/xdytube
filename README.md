@@ -12,6 +12,12 @@ This fork includes a chronological subscription grid, an account Watch Later sho
 
 Starting with R0.1, xdytube uses its own profile and migrates local settings and playback history on first start. It stores new YouTube sign-ins in macOS Keychain. Reconnect both YouTube sign-ins after updating from the alpha.
 
+## Open YouTube links in xdytube
+
+Under **Settings → General → Open YouTube links in xdytube**, check which browser macOS uses and click **Copy script**. In Safari, get [Userscripts](https://apps.apple.com/app/userscripts/id1463298887), enable it in Safari's Extensions settings, then paste the copied script into its editor and save. Open a YouTube video and turn **Auto-open** on if you want automatic handoff. With other userscript managers, import the [script](userscript/stream-tube.user.js) and use **Always open videos in xdytube** from the userscript menu when available.
+
+Shared timestamps and playlists carry over. If your browser blocks an automatic handoff, click **Open in xdytube** on the video page.
+
 ## Source and license
 
 Build on Apple Silicon with `bash packaging/macos/build-app.sh`. Upstream source and attribution are preserved under the [MIT License](LICENSE).
